@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>서버 관리자 (검증용)</title>
+</head>
+<body>
+  <h1>서버 관리자 화면 <span>— 서버가 가진 데이터를 그대로 보여 주는 검증용 화면 (이 컴퓨터에서만 열림)</span></h1>
+
+  <!-- [5주차 추가] 실험 1: 서버 전체에서 평문 찾기 -->
+  <section>
+    <h2>실험 1. 서버에 평문이 있는지 찾기</h2>
+    <form id="search">
+      <input id="term" placeholder="대화에서 보낸 문장을 그대로 입력" size="40">
+      <button type="submit">서버 전체에서 찾기</button>
+    </form>
+    <p id="search-result"></p>
+  </section>
+
+  <!-- [5주차 추가] 검증 실험용 악의적 모드 -->
+  <section>
+    <h2>악의적 모드 (검증 실험용)</h2>
+    <label><input type="checkbox" data-mode="tamper"> 실험 3. 변조: 중계하는 암호문의 1바이트를 바꾼다</label><br>
+    <label><input type="checkbox" data-mode="forgeSpk"> 실험 4. 사전키 위조: 공개키 묶음의 서명된 사전키를 다른 키로 바꾼다 (서명은 그대로)</label><br>
+    <label><input type="checkbox" data-mode="mitm"> 실험 5. 중간자: 공개키 묶음을 공격자 키로 바꾸고, 가운데서 풀어 읽은 뒤 다시 잠가 전달한다</label>
+    <p>
+      실험 6. 재전송:
+      <button id="replay-same">마지막 첫 메시지 그대로 재전송</button>
+      <button id="replay-new">새 세션인 척 재전송</button>
+      <span id="replay-result"></span>
+    </p>
+  </section>
+
+  <!-- [5주차 추가] 중간자 모드에서 공격자가 엿본 내용 -->
+  <section id="attacker-card" hidden>
+    <h2>공격자(중간자)가 엿본 내용</h2>
+    <table border="1"><thead><tr><th>시각</th><th>보낸 사람 → 받는 사람</th><th>엿본 평문</th></tr></thead><tbody id="attacker-log"></tbody></table>
+  </section>
+
+  <section>
+    <h2>사용자와 공개키 <span id="online"></span></h2>
+    <table border="1"><thead><tr><th>이름</th><th>서명용 신원 공개키</th><th>합의용 신원 공개키</th><th>서명된 사전키</th><th>남은 OPK</th></tr></thead><tbody id="users"></tbody></table>
+    <p>서버에는 공개키와 서명만 저장됩니다. 개인키를 저장하는 칸은 없습니다.</p>
+  </section>
+
+  <!-- [4주차 추가] 서버가 전달한 암호화된 메시지 -->
+  <section>
+    <h2>서버에 저장된 메시지 (최근 100개)</h2>
+    <table border="1"><thead><tr><th>#</th><th>보낸 사람 → 받는 사람</th><th>세션 / 번호</th><th>첫 메시지?</th><th>암호문 (ct)</th><th>전달</th></tr></thead><tbody id="messages"></tbody></table>
+  </section>
+
+  <section>
+    <button id="reset">서버 데이터 전체 초기화</button>
+    <span>초기화 후에는 각 브라우저에서 다시 가입해야 합니다.</span>
+  </section>
+
+  <script type="module">
+    const $ = (id) => document.getElementById(id);
+    const short = (s, n) => (s && s.length > n ? `${s.slice(0, n)}…` : s || '');
+    const cell = (text) => { const td = document.createElement('td'); td.textContent = text; return td; };
+    const row = (...cells) => { const tr = document.createElement('tr'); tr.append(...cells); return tr; };
+    const post = (path, body) =>
+      fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) }).then((r) => r.json());
+
+    async function refresh() {
+      const s = await fetch('/api/admin/state').then((r) => r.json());
+      for (const box of document.querySelectorAll('[data-mode]')) box.checked = !!s.modes[box.dataset.mode]; // [5주차 추가]
+      $('online').textContent = `(접속 중: ${s.online.join(', ') || '없음'})`;
+      $('users').replaceChildren(...s.users.map((u) =>
+        row(cell(u.name), cell(short(u.ik_sig, 24)), cell(short(u.ik_dh, 24)),
+            cell(`#${u.spk_id} ${short(u.spk_pub, 16)}`), cell(String(u.opkCount)))));
+      // [4주차 추가] 서버에 있는 것은 헤더와 암호문뿐이다. [5주차 추가] 악의적 모드로 바뀐 메시지는 이름 옆에 표시
+      $('messages').replaceChildren(...s.messages.map((m) => {
+        const e = m.envelope;
+        return row(cell(String(m.id)), cell(`${m.sender} → ${m.recipient}${m.note ? ` [${m.note}]` : ''}`), cell(`${short(e.sid, 10)} / n=${e.n}`),
+                   cell(e.init ? `예 (OPK ${e.init.opkId})` : ''), cell(short(e.ct, 60)), cell(m.delivered ? '전달됨' : '대기'));
+      }));
+      // [5주차 추가]
+      $('attacker-card').hidden = !s.modes.mitm && s.attackerLog.length === 0;
+      $('attacker-log').replaceChildren(...s.attackerLog.map((l) =>
+        row(cell(new Date(l.at).toLocaleTimeString()), cell(`${l.from} → ${l.to}`), cell(l.plaintext))));
+    }
+
+    // [5주차 추가] 악의적 모드 스위치
+    for (const box of document.querySelectorAll('[data-mode]')) {
+      box.onchange = async () => {
+        await post('/api/admin/mode', { [box.dataset.mode]: box.checked });
+        refresh();
+      };
+    }
+
+    // [5주차 추가] 실험 1: 서버 전체 평문 검색
+    $('search').onsubmit = async (ev) => {
+      ev.preventDefault();
+      const r = await post('/api/admin/search', { term: $('term').value });
+      if (r.error) { $('search-result').textContent = r.error; return; }
+      const found = r.foundInFiles.length > 0 || r.foundInMessageRows.length > 0;
+      $('search-result').textContent = `${found ? '발견됨' : '찾지 못함'} — “${r.term}”: 검사한 파일 ${r.filesSearched.join(', ')} / 파일에서 발견 ${r.foundInFiles.length}곳 / 메시지 행에서 발견 ${r.foundInMessageRows.length}개`;
+    };
+
+    // [5주차 추가] 실험 6: 재전송
+    $('replay-same').onclick = async () => {
+      const r = await post('/api/admin/replay', { newSid: false });
+      $('replay-result').textContent = r.error ? r.error : `#${r.replayedFrom}을 #${r.newMessageId}로 다시 보냄`;
+      refresh();
+    };
+    $('replay-new').onclick = async () => {
+      const r = await post('/api/admin/replay', { newSid: true });
+      $('replay-result').textContent = r.error ? r.error : `#${r.replayedFrom}을 새 세션 번호로 꾸며 #${r.newMessageId}로 보냄`;
+      refresh();
+    };
+
+    $('reset').onclick = async () => {
+      if (!confirm('서버의 사용자, 공개키, 메시지를 모두 지울까요?')) return;
+      await fetch('/api/admin/reset', { method: 'POST' });
+      refresh();
+    };
+
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>

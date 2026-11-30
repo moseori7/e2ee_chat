@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>브라우저 지원 확인 (스파이크)</title>
+</head>
+<body>
+  <h1>브라우저 지원 확인</h1>
+  <p>이 채팅에 필요한 Web Crypto 기능이 지금 브라우저에서 되는지 확인합니다. 결과를 칼럼의 “개발 환경” 절에 기록하세요.</p>
+  <p id="ua"></p>
+  <table border="1">
+    <thead><tr><th>확인 항목</th><th>결과</th><th>비고</th></tr></thead>
+    <tbody id="results"></tbody>
+  </table>
+  <p id="summary"></p>
+
+  <script type="module">
+    const subtle = globalThis.crypto?.subtle;
+    const rows = document.getElementById('results');
+    document.getElementById('ua').textContent = navigator.userAgent;
+    let passed = 0, total = 0;
+
+    async function check(name, fn) {
+      total++;
+      const tr = document.createElement('tr');
+      const [a, b, c] = [document.createElement('td'), document.createElement('td'), document.createElement('td')];
+      a.textContent = name;
+      try {
+        const note = await fn();
+        b.textContent = '통과'; c.textContent = note || ''; passed++;
+      } catch (e) {
+        b.textContent = '실패'; c.textContent = e?.message || String(e);
+      }
+      tr.append(a, b, c); rows.append(tr);
+    }
+
+    function idb(op) {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open('e2ee-spike', 1);
+        req.onupgradeneeded = () => req.result.createObjectStore('k');
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const tx = req.result.transaction('k', 'readwrite');
+          const r = op(tx.objectStore('k'));
+          tx.oncomplete = () => { req.result.close(); resolve(r.result); };
+          tx.onerror = () => reject(tx.error);
+        };
+      });
+    }
+
+    await check('보안 컨텍스트 (localhost 또는 HTTPS)', async () => {
+      if (!window.isSecureContext || !subtle) throw new Error('crypto.subtle 을 쓸 수 없습니다');
+      return location.origin;
+    });
+
+    let x;
+    await check('X25519 키 생성 (개인키 추출 불가)', async () => {
+      x = await subtle.generateKey({ name: 'X25519' }, false, ['deriveBits']);
+      return `개인키 extractable = ${x.privateKey.extractable}`;
+    });
+    await check('X25519 deriveBits (두 사람이 같은 값)', async () => {
+      const y = await subtle.generateKey({ name: 'X25519' }, false, ['deriveBits']);
+      const a = new Uint8Array(await subtle.deriveBits({ name: 'X25519', public: y.publicKey }, x.privateKey, 256));
+      const b = new Uint8Array(await subtle.deriveBits({ name: 'X25519', public: x.publicKey }, y.privateKey, 256));
+      if (a.join() !== b.join()) throw new Error('값이 다릅니다');
+      return '32바이트 공유 비밀 일치';
+    });
+    await check('X25519 공개키 raw 내보내기·가져오기', async () => {
+      const raw = await subtle.exportKey('raw', x.publicKey);
+      await subtle.importKey('raw', raw, { name: 'X25519' }, true, []);
+      return `${raw.byteLength}바이트`;
+    });
+    await check('Ed25519 서명과 검증', async () => {
+      const k = await subtle.generateKey({ name: 'Ed25519' }, false, ['sign', 'verify']);
+      const data = new TextEncoder().encode('spk');
+      const sig = await subtle.sign({ name: 'Ed25519' }, k.privateKey, data);
+      if (!(await subtle.verify({ name: 'Ed25519' }, k.publicKey, sig, data))) throw new Error('검증 실패');
+      const bad = new Uint8Array(sig); bad[0] ^= 1;
+      if (await subtle.verify({ name: 'Ed25519' }, k.publicKey, bad, data)) throw new Error('위조 서명을 통과시킴');
+      return `서명 ${sig.byteLength}바이트, 위조 서명 거부`;
+    });
+    await check('추출 불가 개인키는 꺼낼 수 없음', async () => {
+      try { await subtle.exportKey('pkcs8', x.privateKey); } catch { return '내보내기 거부됨'; }
+      throw new Error('개인키가 내보내졌습니다');
+    });
+    await check('추출 불가 키를 IndexedDB에 저장 후 다시 사용', async () => {
+      await idb((s) => s.put(x.privateKey, 'x'));
+      const back = await idb((s) => s.get('x'));
+      const y = await subtle.generateKey({ name: 'X25519' }, false, ['deriveBits']);
+      await subtle.deriveBits({ name: 'X25519', public: y.publicKey }, back, 256);
+      await idb((s) => s.delete('x'));
+      return 'CryptoKey 객체 그대로 저장·복원';
+    });
+    await check('HKDF-SHA-256', async () => {
+      const k = await subtle.importKey('raw', new Uint8Array(32), 'HKDF', false, ['deriveBits']);
+      const out = await subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: new Uint8Array() }, k, 512);
+      return `${out.byteLength}바이트 유도`;
+    });
+    await check('HMAC-SHA-256', async () => {
+      const k = await subtle.importKey('raw', new Uint8Array(32), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      return `${(await subtle.sign('HMAC', k, Uint8Array.of(1))).byteLength}바이트`;
+    });
+    await check('AES-256-GCM (연관 데이터 포함, 변조 탐지)', async () => {
+      const k = await subtle.importKey('raw', crypto.getRandomValues(new Uint8Array(32)), 'AES-GCM', false, ['encrypt', 'decrypt']);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ad = new TextEncoder().encode('header');
+      const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: ad }, k, new TextEncoder().encode('안녕')));
+      ct[0] ^= 1;
+      try { await subtle.decrypt({ name: 'AES-GCM', iv, additionalData: ad }, k, ct); } catch { return '변조된 암호문 복호화 거부'; }
+      throw new Error('변조를 탐지하지 못함');
+    });
+
+    document.getElementById('summary').innerHTML = `<strong>${passed} / ${total} 통과</strong>`;
+  </script>
+</body>
+</html>

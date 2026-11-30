@@ -1,0 +1,19 @@
+{
+  "name": "e2ee-chat",
+  "version": "0.1.0-week5",
+  "private": true,
+  "description": "E2EE 채팅 (5주차 단계: 대화 이어가기, 안전번호, 신원 키 변경 경고, 세션 재수립, 검증 실험용 관리자 기능)",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  },
+  "license": "MIT"
+}
